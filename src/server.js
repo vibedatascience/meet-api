@@ -428,6 +428,35 @@ app.post("/cancel", async (c) => {
   return c.html(page("Cancelled. Both calendars will update shortly."));
 });
 
+// ---------- now playing (rahulch.site/albums/ resume across devices) ----------
+// Keyed by the SHA-256 of a private sync code, kept in memory only.
+// A deploy or restart clears it; the page keeps its own local copy too.
+const nowPlaying = new Map();
+const npHits = new Map();
+const npKey = (k) => (typeof k === "string" && k.length >= 8 && k.length <= 128 ? crypto.createHash("sha256").update(k).digest("hex") : null);
+const npLimited = (ip) => {
+  const now = Date.now(), arr = (npHits.get(ip) || []).filter((t) => now - t < 60000);
+  arr.push(now); npHits.set(ip, arr); return arr.length > 120;
+};
+app.get("/api/np", (c) => {
+  const k = npKey(c.req.query("k"));
+  if (!k) return c.json({ error: "bad key" }, 400);
+  return c.json(nowPlaying.get(k) || null);
+});
+app.post("/api/np", async (c) => {
+  if (npLimited(c.req.header("x-forwarded-for") || "?")) return c.json({ error: "slow down" }, 429);
+  const raw = await c.req.text(); // text/plain so sendBeacon works without a CORS preflight
+  if (raw.length > 4000) return c.json({ error: "too big" }, 413);
+  let body; try { body = JSON.parse(raw); } catch { return c.json({ error: "bad json" }, 400); }
+  const k = npKey(body.k), s = body.s;
+  if (!k || !s || typeof s !== "object") return c.json({ error: "bad key" }, 400);
+  const prev = nowPlaying.get(k);
+  if (prev && Number(prev.ts) > Number(s.ts)) return c.json(prev); // keep the newer one
+  if (!prev && nowPlaying.size >= 500) nowPlaying.delete(nowPlaying.keys().next().value);
+  nowPlaying.set(k, s);
+  return c.json(s);
+});
+
 app.onError((err, c) => {
   console.error(err);
   return c.json({ error: "Something went wrong. Try again in a minute." }, 500);
